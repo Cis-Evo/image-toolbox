@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HEIC → JPG 批量转换</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#23211e;--sub:#7a766f;--line:#e3e0d9;--acc:#b5532a;--ok:#2f7d4f;--err:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#1a1917;--card:#242321;--ink:#ebe8e2;--sub:#9a958c;--line:#37352f;--acc:#e08a5c;--ok:#6cc08a;--err:#f08a82}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 -apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",sans-serif}
+main{max-width:760px;margin:0 auto;padding:28px 18px 60px}
+h1{font-size:20px;margin:0 0 4px;font-weight:600}
+.sub{color:var(--sub);font-size:13px;margin:0 0 20px}
+#drop{border:1.5px dashed var(--line);background:var(--card);border-radius:14px;padding:34px 16px;text-align:center;cursor:pointer;transition:.15s}
+#drop.over{border-color:var(--acc);background:color-mix(in srgb,var(--acc) 8%,var(--card))}
+#drop b{color:var(--acc)}
+#drop small{display:block;color:var(--sub);margin-top:6px}
+.bar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:18px 0 10px}
+.bar .sp{flex:1}
+button{font:inherit;border:1px solid var(--line);background:var(--card);color:var(--ink);padding:7px 14px;border-radius:9px;cursor:pointer}
+button.pri{background:var(--acc);border-color:var(--acc);color:#fff}
+button:disabled{opacity:.45;cursor:default}
+#sum{color:var(--sub);font-size:13px}
+.row{display:flex;gap:10px;align-items:center;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:9px 12px;margin-bottom:7px}
+.row .n{flex:1;min-width:0}
+.row .n div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .n small{color:var(--sub);display:block;font-size:12px;white-space:normal}
+.st{font-size:13px;white-space:nowrap}
+.st.ok{color:var(--ok)}.st.err{color:var(--err)}.st.run{color:var(--acc)}.st.wait{color:var(--sub)}
+.row a{color:var(--acc);text-decoration:none;font-size:13px;white-space:nowrap}
+.note{margin-top:26px;padding:14px 16px;background:var(--card);border:1px solid var(--line);border-radius:12px;color:var(--sub);font-size:13px}
+.note b{color:var(--ink)}
+.note ul{margin:6px 0 0;padding-left:18px}
+#boot{color:var(--sub);font-size:13px;margin-top:8px}
+</style>
+</head>
+<body>
+<main>
+<h1>HEIC → JPG 批量转换</h1>
+<p class="sub">全程在浏览器本地运行，图片不会上传到任何地方。</p>
+
+<div id="drop"><b>点击选择</b>或把 HEIC / HEIF 文件拖到这里<small>可一次选很多张</small></div>
+<input id="file" type="file" accept=".heic,.heif,.hif,.heics,.heifs,.avif,image/heic,image/heif" multiple hidden>
+<div id="boot">正在加载解码器…</div>
+
+<div class="bar">
+  <button id="go" class="pri" disabled>开始转换</button>
+  <button id="zip" disabled>打包下载 ZIP</button>
+  <button id="clear" disabled>清空</button>
+  <span class="sp"></span>
+  <span id="sum"></span>
+</div>
+<div id="list"></div>
+
+<div class="note">
+<b>关于“无损”</b>：JPEG 本身是有损格式，HEIC→JPG 不可能数学意义上的逐像素无损。这个工具把损失压到最低：
+<ul>
+<li>JPEG 质量 100，量化表全为 1（量化步长最小）</li>
+<li>4:4:4 全分辨率色度，不做色度二次降采样</li>
+<li>完整保留 ICC 色彩配置（iPhone 的 Display P3 不会变灰）与 EXIF（拍摄时间、GPS、相机参数），并把方向标记重置为 1，避免旋转两次</li>
+<li>按原始分辨率解码，不缩放</li>
+</ul>
+如果某个文件显示“失败”，页面会给出 libheif 的原始报错和文件诊断信息（格式、品牌、项类型）。后缀是 .heic 但内容其实是 JPEG / PNG / AVIF 的文件会自动识别处理。<br>文件体积会比原 HEIC 大不少（通常 3～6 倍），这是 JPEG 压缩效率更低的代价。10-bit / HDR 的图会被解码成 8-bit。
+</div>
+</main>
+
+<script>/*__JPEG__*/</script>
+<script>/*__HEIF__*/</script>
+<script id="core">
+/* ---------- ISOBMFF 解析：取出 ICC 与 Exif ---------- */
+function parseHeifMeta(u8){
+  const dv=new DataView(u8.buffer,u8.byteOffset,u8.byteLength);
+  const u16=o=>dv.getUint16(o), u32=o=>dv.getUint32(o);
+  const u64=o=>dv.getUint32(o)*4294967296+dv.getUint32(o+4);
+  const cc=o=>String.fromCharCode(u8[o],u8[o+1],u8[o+2],u8[o+3]);
+  const rdN=(p,n)=>{let v=0;for(let i=0;i<n;i++)v=v*256+u8[p+i];return v;};
+  function boxes(s,e){
+    const out=[];let p=s;
+    while(p+8<=e){
+      let size=u32(p),hdr=8;const type=cc(p+4);
+      if(size===1){size=u64(p+8);hdr=16;}else if(size===0){size=e-p;}
+      if(size<hdr||p+size>e)break;
+      out.push({type,body:p+hdr,end:p+size});p+=size;
+    }
+    return out;
+  }
+  const res={icc:null,exifTiff:null,types:[],brands:''};
+  const top=boxes(0,u8.length);
+  const ft=top.find(b=>b.type==='ftyp');
+  if(ft){const bs=[cc(ft.body)];for(let p=ft.body+8;p+4<=ft.end;p+=4)bs.push(cc(p));res.brands=bs.join('/');}
+  const meta=top.find(b=>b.type==='meta');
+  if(!meta)return res;
+  const kids=boxes(meta.body+4,meta.end);
+
+  // ICC: iprp/ipco/colr(prof|rICC)
+  try{
+    const iprp=kids.find(b=>b.type==='iprp');
+    const ipco=iprp&&boxes(iprp.body,iprp.end).find(b=>b.type==='ipco');
+    if(ipco){
+      for(const b of boxes(ipco.body,ipco.end)){
+        if(b.type!=='colr')continue;
+        const t=cc(b.body);
+        if(t==='prof'||t==='rICC'){res.icc=u8.slice(b.body+4,b.end);break;}
+      }
+    }
+  }catch(e){}
+
+  // Exif: iinf 找到 Exif 项的 id，再用 iloc 定位数据
+  try{
+    const iinf=kids.find(b=>b.type==='iinf'),iloc=kids.find(b=>b.type==='iloc');
+    if(!iinf||!iloc)return res;
+    const iv=u8[iinf.body];
+    const infes=boxes(iinf.body+4+(iv===0?2:4),iinf.end);
+    let exifId=-1;
+    for(const b of infes){
+      if(b.type!=='infe')continue;
+      const v=u8[b.body];if(v<2)continue;
+      const id=v===2?u16(b.body+4):u32(b.body+4);
+      const ti=b.body+4+(v===2?2:4)+2;
+      const ty=cc(ti);
+      if(res.types.indexOf(ty)<0)res.types.push(ty);
+      if(ty==='Exif'&&exifId<0)exifId=id;
+    }
+    if(exifId<0)return res;
+    const lv=u8[iloc.body];let p=iloc.body+4;
+    const offSz=u8[p]>>4,lenSz=u8[p]&15;p++;
+    const baseSz=u8[p]>>4,idxSz=(lv===1||lv===2)?(u8[p]&15):0;p++;
+    const cnt=lv<2?u16(p):u32(p);p+=lv<2?2:4;
+    for(let i=0;i<cnt;i++){
+      const id=lv<2?u16(p):u32(p);p+=lv<2?2:4;
+      let cm=0;if(lv===1||lv===2){cm=u16(p)&15;p+=2;}
+      p+=2;
+      const base=rdN(p,baseSz);p+=baseSz;
+      const ec=u16(p);p+=2;
+      const ext=[];
+      for(let e=0;e<ec;e++){
+        if(idxSz>0)p+=idxSz;
+        const o=rdN(p,offSz);p+=offSz;
+        const l=rdN(p,lenSz);p+=lenSz;
+        ext.push([o,l]);
+      }
+      if(id!==exifId||cm!==0)continue;
+      const total=ext.reduce((s,x)=>s+x[1],0);
+      const buf=new Uint8Array(total);let w=0;
+      for(const [o,l] of ext){buf.set(u8.subarray(base+o,base+o+l),w);w+=l;}
+      const tOff=new DataView(buf.buffer).getUint32(0);
+      const tiff=buf.slice(4+tOff);
+      const bo=String.fromCharCode(tiff[0],tiff[1]);
+      if(bo==='MM'||bo==='II')res.exifTiff=tiff;
+      break;
+    }
+  }catch(e){}
+  return res;
+}
+
+/* libheif 解码时已按 irot/imir 把像素转正，所以 EXIF 方向必须重置为 1 */
+function resetOrientation(tiff){
+  const t=tiff.slice();
+  const dv=new DataView(t.buffer);
+  const le=t[0]===0x49;
+  const ifd=dv.getUint32(4,le);
+  if(ifd+2>t.length)return t;
+  const n=dv.getUint16(ifd,le);
+  for(let i=0;i<n;i++){
+    const e=ifd+2+i*12;
+    if(e+12>t.length)break;
+    if(dv.getUint16(e,le)===0x0112){dv.setUint16(e+8,1,le);}
+  }
+  return t;
+}
+
+function buildExifPayload(tiff){
+  const head=[0x45,0x78,0x69,0x66,0,0];
+  const out=new Uint8Array(head.length+tiff.length);
+  out.set(head);out.set(tiff,head.length);return out;
+}
+
+function iccSegments(icc){
+  const MAX=65519,total=Math.ceil(icc.length/MAX),segs=[];
+  const sig=[...'ICC_PROFILE'].map(c=>c.charCodeAt(0)).concat([0]);
+  for(let i=0;i<total;i++){
+    const chunk=icc.subarray(i*MAX,(i+1)*MAX);
+    const len=2+sig.length+2+chunk.length;
+    const s=new Uint8Array(2+len);
+    s[0]=0xFF;s[1]=0xE2;s[2]=len>>8;s[3]=len&255;
+    s.set(sig,4);s[4+sig.length]=i+1;s[5+sig.length]=total;
+    s.set(chunk,6+sig.length);segs.push(s);
+  }
+  return segs;
+}
+
+function insertAfterApp0(jpg,segs){
+  let pos=2;
+  if(jpg[2]===0xFF&&jpg[3]===0xE0)pos=4+((jpg[4]<<8)|jpg[5]);
+  const extra=segs.reduce((s,x)=>s+x.length,0);
+  const out=new Uint8Array(jpg.length+extra);
+  out.set(jpg.subarray(0,pos),0);
+  let w=pos;for(const s of segs){out.set(s,w);w+=s.length;}
+  out.set(jpg.subarray(pos),w);
+  return out;
+}
+
+/* ---------- 格式嗅探：别只信扩展名 ---------- */
+function sniff(u8){
+  const at=(i,str)=>{for(let k=0;k<str.length;k++)if(u8[i+k]!==str.charCodeAt(k))return false;return true;};
+  if(u8[0]===0xFF&&u8[1]===0xD8&&u8[2]===0xFF)return 'jpeg';
+  if(u8[0]===0x89&&at(1,'PNG'))return 'png';
+  if(at(0,'RIFF')&&at(8,'WEBP'))return 'webp';
+  if(at(0,'GIF8'))return 'gif';
+  if(at(0,'BM'))return 'bmp';
+  if(at(4,'ftyp')){return (at(8,'avif')||at(8,'avis'))?'avif':'heif';}
+  return 'unknown';
+}
+
+/* ---------- libheif 解码（抓取它写到 console.error 的真实报错） ---------- */
+let _lib=null;
+async function getLib(){
+  if(!_lib){_lib=await libheif();}
+  return _lib;
+}
+const msgOf=e=>typeof e==='string'?e:(e&&e.message)?e.message:(typeof e==='number'?'错误码 '+e:String(e));
+async function libheifDecode(u8){
+  const lib=await getLib();
+  // libheif-js 把真正的失败原因写到 console.log / console.error，这里临时接住
+  const logs=[],origErr=console.error,origLog=console.log;
+  const grab=function(){
+    for(const a of arguments){
+      const s=typeof a==='string'?a:(a&&a.message)||'';
+      if(s&&logs.indexOf(s.trim())<0)logs.push(s.trim());
+    }
+  };
+  console.error=grab;console.log=grab;
+  try{
+    const decoder=new lib.HeifDecoder();
+    let imgs;
+    try{imgs=decoder.decode(u8);}catch(e){throw new Error(msgOf(e));}
+    if(!imgs||!imgs.length)throw new Error(logs.join(' ')||'libheif 无法解析该文件');
+    let last='';
+    for(const img of imgs){            // 第一张失败就依次试其余顶层图像
+      try{
+        const w=img.get_width(),h=img.get_height();
+        const imageData={data:new Uint8ClampedArray(w*h*4),width:w,height:h};
+        await new Promise((res,rej)=>img.display(imageData,r=>r?res():rej(new Error('像素解码失败'))));
+        try{img.free&&img.free();}catch(e){}
+        return imageData;
+      }catch(e){last=msgOf(e);}
+    }
+    throw new Error(logs.join(' ')||last||'像素解码失败');
+  }finally{console.error=origErr;console.log=origLog;}
+}
+
+/* ---------- 浏览器原生解码兜底（PNG/WebP/AVIF，Safari 上还能解 HEIC） ---------- */
+async function nativeDecode(u8){
+  if(typeof createImageBitmap!=='function')throw new Error('当前浏览器没有原生图片解码接口');
+  const bmp=await createImageBitmap(new Blob([u8]));
+  const c=document.createElement('canvas');c.width=bmp.width;c.height=bmp.height;
+  const x=c.getContext('2d',{willReadFrequently:true});
+  x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);   // JPEG 无透明通道，垫白底
+  x.drawImage(bmp,0,0);
+  const d=x.getImageData(0,0,c.width,c.height);
+  if(bmp.close)bmp.close();
+  return {data:d.data,width:c.width,height:c.height};
+}
+
+/* ---------- 核心：任意字节 → JPEG 字节 ---------- */
+async function heicToJpeg(u8){
+  const notes=[];
+  const kind=sniff(u8);
+  if(kind==='jpeg'){
+    return {jpg:u8,w:0,h:0,notes:['文件后缀是 HEIC，但内容本身就是 JPEG，已原样保留，没有重新编码']};
+  }
+  const meta=parseHeifMeta(u8);
+  let img=null,viaNative=false,libErr='';
+  if(kind==='heif'){
+    try{img=await libheifDecode(u8);}catch(e){libErr=msgOf(e);}
+  }else if(kind==='avif'){
+    libErr='内部是 AVIF 编码（libheif 未带 AV1 解码器）';
+  }else if(kind!=='unknown'){
+    libErr='文件内容实际是 '+kind.toUpperCase()+'，不是 HEIC';
+  }else{
+    libErr='无法识别的文件格式';
+  }
+  if(!img){
+    try{img=await nativeDecode(u8);viaNative=true;}
+    catch(e2){
+      const diag=`格式=${kind}`+(meta.brands?`，品牌=${meta.brands}`:'')+(meta.types.length?`，项类型=${meta.types.join(',')}`:'')+`，大小=${u8.length}B`;
+      throw new Error(`${libErr}；浏览器原生解码也失败（${msgOf(e2)}）。[诊断] ${diag}`);
+    }
+    notes.push(`libheif 未能解码（${libErr}），已改用浏览器原生解码，色彩已转为 sRGB`);
+  }
+  const w=img.width,h=img.height;
+
+  let exifBuffer=null;
+  if(meta.exifTiff){
+    const payload=buildExifPayload(resetOrientation(meta.exifTiff));
+    if(payload.length+2<=65535)exifBuffer=payload;
+    else notes.push('EXIF 超过 64KB，已略过');
+  }else if(kind==='heif'||kind==='avif')notes.push('未找到 EXIF');
+
+  await new Promise(r=>setTimeout(r,20));
+  const enc=window['jpeg-js'].encode;
+  let jpg=enc({data:img.data,width:w,height:h,exifBuffer:exifBuffer},100).data;
+  if(meta.icc&&!viaNative){jpg=insertAfterApp0(jpg,iccSegments(meta.icc));}
+  else if(!viaNative)notes.push('无内嵌 ICC，按 sRGB 处理');
+  return {jpg,w,h,notes};
+}
+</script>
+
+<script>
+/* ---------- 最小 ZIP（仅存储，不压缩；JPEG 本身已压缩） ---------- */
+const CRC_T=(()=>{const t=new Uint32Array(256);for(let n=0;n<256;n++){let c=n;for(let k=0;k<8;k++)c=c&1?0xEDB88320^(c>>>1):c>>>1;t[n]=c>>>0;}return t;})();
+function crc32(u8){let c=0xFFFFFFFF;for(let i=0;i<u8.length;i++)c=CRC_T[(c^u8[i])&255]^(c>>>8);return (c^0xFFFFFFFF)>>>0;}
+function makeZip(files){ // files: [{name, data:Uint8Array, crc}]
+  const enc=new TextEncoder(),parts=[],central=[];let off=0;
+  const d=new Date();
+  const dt=((d.getHours()<<11)|(d.getMinutes()<<5)|(d.getSeconds()>>1))&0xFFFF;
+  const dd=(((d.getFullYear()-1980)<<9)|((d.getMonth()+1)<<5)|d.getDate())&0xFFFF;
+  for(const f of files){
+    const nm=enc.encode(f.name),sz=f.data.length;
+    const lh=new DataView(new ArrayBuffer(30));
+    lh.setUint32(0,0x04034b50,true);lh.setUint16(4,20,true);lh.setUint16(6,0x0800,true);
+    lh.setUint16(8,0,true);lh.setUint16(10,dt,true);lh.setUint16(12,dd,true);
+    lh.setUint32(14,f.crc,true);lh.setUint32(18,sz,true);lh.setUint32(22,sz,true);
+    lh.setUint16(26,nm.length,true);lh.setUint16(28,0,true);
+    parts.push(lh.buffer,nm,f.data);
+    const ch=new DataView(new ArrayBuffer(46));
+    ch.setUint32(0,0x02014b50,true);ch.setUint16(4,20,true);ch.setUint16(6,20,true);ch.setUint16(8,0x0800,true);
+    ch.setUint16(10,0,true);ch.setUint16(12,dt,true);ch.setUint16(14,dd,true);
+    ch.setUint32(16,f.crc,true);ch.setUint32(20,sz,true);ch.setUint32(24,sz,true);
+    ch.setUint16(28,nm.length,true);ch.setUint32(42,off,true);
+    central.push(ch.buffer,nm);
+    off+=30+nm.length+sz;
+  }
+  let csz=0;for(const c of central)csz+=c.byteLength;
+  const e=new DataView(new ArrayBuffer(22));
+  e.setUint32(0,0x06054b50,true);e.setUint16(8,files.length,true);e.setUint16(10,files.length,true);
+  e.setUint32(12,csz,true);e.setUint32(16,off,true);
+  return new Blob([...parts,...central,e.buffer],{type:'application/zip'});
+}
+
+/* ---------- 界面 ---------- */
+const $=s=>document.querySelector(s);
+const items=[];let running=false,idc=0;
+const fmt=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
+
+function uniqueName(base){
+  const used=new Set(items.map(i=>i.out).filter(Boolean));
+  let n=base+'.jpg',k=1;
+  while(used.has(n))n=base+'-'+(k++)+'.jpg';
+  return n;
+}
+function addFiles(list){
+  for(const f of list){
+    if(!/\.(heic|heif|hif|heics|heifs|avif)$/i.test(f.name)&&!/image\/hei[cf]/i.test(f.type))continue;
+    const base=f.name.replace(/\.[^.]+$/,'');
+    items.push({id:++idc,file:f,out:uniqueName(base),status:'wait',msg:'等待',note:''});
+  }
+  render();
+}
+function render(){
+  const box=$('#list');box.textContent='';
+  for(const it of items){
+    const row=document.createElement('div');row.className='row';
+    const n=document.createElement('div');n.className='n';
+    const t=document.createElement('div');t.textContent=it.file.name;
+    const s=document.createElement('small');
+    s.textContent=fmt(it.file.size)+(it.res?' → '+fmt(it.res.blob.size)+(it.res.w?'  '+it.res.w+'×'+it.res.h:''):'')+(it.note?'　'+it.note:'');
+    n.append(t,s);
+    const st=document.createElement('span');st.className='st '+(it.status==='done'?'ok':it.status==='err'?'err':it.status==='run'?'run':'wait');
+    st.textContent=it.msg;
+    row.append(n,st);
+    if(it.res){
+      const a=document.createElement('a');a.textContent='下载';a.download=it.out;
+      a.href=it.res.url||(it.res.url=URL.createObjectURL(it.res.blob));
+      row.append(a);
+    }
+    box.append(row);
+  }
+  const done=items.filter(i=>i.status==='done').length,err=items.filter(i=>i.status==='err').length;
+  $('#sum').textContent=items.length?`共 ${items.length} 张 · 完成 ${done}`+(err?` · 失败 ${err}`:''):'';
+  $('#go').disabled=running||!items.some(i=>i.status==='wait'||i.status==='err');
+  $('#zip').disabled=running||done===0;
+  $('#clear').disabled=running||!items.length;
+}
+async function runAll(){
+  running=true;render();
+  for(const it of items){
+    if(it.status!=='wait'&&it.status!=='err')continue;
+    it.status='run';it.msg='转换中…';it.note='';render();
+    await new Promise(r=>setTimeout(r,30));
+    try{
+      const u8=new Uint8Array(await it.file.arrayBuffer());
+      const r=await heicToJpeg(u8);
+      it.res={blob:new Blob([r.jpg],{type:'image/jpeg'}),w:r.w,h:r.h,crc:crc32(r.jpg),bytes:r.jpg};
+      it.status='done';it.msg='完成';it.note=r.notes.join('；');
+    }catch(e){
+      it.status='err';it.msg='失败';it.note=String(e&&e.message||e);
+    }
+    render();
+  }
+  running=false;render();
+}
+$('#go').onclick=runAll;
+$('#zip').onclick=()=>{
+  const files=items.filter(i=>i.res).map(i=>({name:i.out,data:i.res.bytes,crc:i.res.crc}));
+  const blob=makeZip(files),a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);a.download='heic-to-jpg.zip';a.click();
+  setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+};
+$('#clear').onclick=()=>{for(const i of items)if(i.res&&i.res.url)URL.revokeObjectURL(i.res.url);items.length=0;render();};
+const drop=$('#drop'),inp=$('#file');
+drop.onclick=()=>inp.click();
+inp.onchange=()=>{addFiles(inp.files);inp.value='';};
+['dragenter','dragover'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.add('over');}));
+['dragleave','drop'].forEach(ev=>drop.addEventListener(ev,e=>{e.preventDefault();drop.classList.remove('over');}));
+drop.addEventListener('drop',e=>addFiles(e.dataTransfer.files));
+window.addEventListener('dragover',e=>e.preventDefault());
+window.addEventListener('drop',e=>e.preventDefault());
+getLib().then(()=>{$('#boot').textContent='解码器就绪，可以开始。';}).catch(e=>{$('#boot').textContent='解码器加载失败：'+e;});
+render();
+</script>
+</body>
+</html>
