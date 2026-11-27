@@ -1,13 +1,15 @@
 {
-  "name": "heic2jpg",
-  "version": "1.0.0",
-  "description": "Local, offline, single-file HEIC to JPG batch converter (Q100, 4:4:4, keeps ICC and EXIF)",
+  "name": "image-toolbox",
+  "version": "1.1.0",
+  "description": "Local, offline, single-file image tools: lossless / strong (<500 KB) image compressor and HEIC to JPG converter",
   "private": true,
   "scripts": {
     "build": "node build.js"
   },
   "devDependencies": {
     "jpeg-js": "0.4.4",
-    "libheif-js": "1.18.2"
+    "libheif-js": "1.18.2",
+    "pako": "1.0.11",
+    "upng-js": "2.1.0"
   }
 }
