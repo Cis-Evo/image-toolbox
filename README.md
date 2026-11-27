@@ -1,19 +1,73 @@
-# heic2jpg
+# image-toolbox
 
-本地、离线、单文件的 HEIC → JPG 批量转换工具。全程在浏览器里运行，图片不会上传到任何地方。
+本地、离线、单文件的图片处理工具合集。全部在浏览器里运行，图片不会上传到任何地方。
 
-## 使用
+| 工具 | 产物 | 用途 |
+| --- | --- | --- |
+| 图片压缩 | `dist/imgcompress.html` | 批量无损压缩 / 强效压缩（每张 ≤ 500 KB） |
+| HEIC → JPG | `dist/heic2jpg.html` | 批量把 HEIC 转成高质量 JPG |
+
+## 构建
 
 ```bash
 npm install
 npm run build
 ```
 
+产物在 `dist/` 下，都是单文件，双击用浏览器打开即可。也可以不在本地构建：每次推送到 `main`，GitHub Actions 会自动构建，并把两个 HTML 作为 Artifact 提供下载（Actions → 最近一次运行 → Artifacts）。
+
+Termux 等环境里浏览器打不开 `file://` 时，可在 `dist/` 目录执行 `python -m http.server 8000`，再访问 `http://localhost:8000/imgcompress.html`。
+
+---
+
+# 图片压缩（imgcompress）
+
+拖入图片即开始处理，界面有两个开关：压缩模式（无损 / 强效），界面模式（明亮 / 纯黑 AMOLED，默认跟随系统，选择会被记住）。同一批图片切换模式时，已处理过的结果直接复用。
+
+## 无损压缩
+
+不改变任何像素。处理结果已用 PIL 逐像素对拍验证。
+
+| 输入 | 做法 |
+| --- | --- |
+| JPEG | 系数级无损转码：重建最优哈夫曼表，并尝试渐进式（谱段选择），取较小者。EXIF / ICC / XMP 等全部保留。体积通常 −3%～−7% |
+| PNG | 解滤波 → 逐行重选滤波器 → 9 级 deflate；全不透明的 RGBA 去掉 Alpha，≤ 256 色的转为调色板（位深按颜色数压到 1/2/4/8）。辅助块（iCCP、gAMA、pHYs、文本…）原样保留 |
+| BMP | 无损转为 PNG |
+| WebP / AVIF | 浏览器内没有无损再压缩的手段，保持原样 |
+
+以下情况会**保持原文件**并给出原因：渐进式 / 算术编码 JPEG、JPEG 尾部带附加数据（动态照片、HDR 增益图，改动主图会使其偏移失效）、隔行 PNG、APNG、损坏或被截断的文件、重压缩后没有变小的文件。
+
+## 强效压缩
+
+目标：每张 < 500 KB（`LIMIT = 500000` 字节，按 1000 或 1024 换算都不超过 500 KB）。顺序是：
+
+1. 先做上面的无损压缩，已达标就到此为止；
+2. 仍超过上限：保持原尺寸，在质量 72%～98% 之间二分搜索“放得进上限的最高质量”（JPEG 每个候选都再过一遍无损优化）；
+3. 质量 72% 仍放不下：按体积与像素数大致成正比估算，缩小尺寸后重复第 2 步，直到达标。
+
+输出格式：JPEG→JPEG（保留 EXIF，方向已转正并复位）、WebP→WebP（浏览器不能编码 WebP 时转 JPEG）。PNG / BMP / AVIF 无透明时：色彩少的图先试 256 色调色板量化，否则转 JPEG；有透明时：照片类转 WebP，否则调色板量化（保留透明）。格式变化会在结果说明里标出。
+
+有损路径的色彩会转为 sRGB，除 JPEG 的 EXIF 外元数据与附加数据都会移除。
+
+## 不支持
+
+HEIC / HEIF（请用 HEIC → JPG 工具）、GIF（动图会丢失动画）。
+
+## 实现
+
+- `src/engine.js`：无 DOM 的编解码内核（JPEG 转码、PNG 重压缩、PNG 量化），依赖 [pako](https://github.com/nodeca/pako) 与 [UPNG.js](https://github.com/photopea/UPNG.js)。
+- `src/compress.template.html`：界面与流程。内核随页面内联，运行在 Web Worker 里，批量处理大图时页面不卡；Worker 不可用时自动回退到主线程。
+- 解码、缩放与 JPEG / WebP 有损编码使用浏览器自带的画布与编码器。
+
+---
+
+# HEIC → JPG（heic2jpg）
+
+本地、离线、单文件的 HEIC → JPG 批量转换工具。
+
+## 使用
+
 构建产物是 `dist/heic2jpg.html`（约 1.2 MB，解码器和编码器都已内联）。双击用浏览器打开，拖入 HEIC 文件即可，可逐张下载或打包 ZIP。
-
-也可以不在本地构建：每次推送到 `main`，GitHub Actions 会自动构建，并把 `heic2jpg.html` 作为 Artifact 提供下载（Actions → 最近一次运行 → Artifacts）。
-
-Termux 等环境里浏览器打不开 `file://` 时，可在 `dist/` 目录执行 `python -m http.server 8000`，再访问 `http://localhost:8000/heic2jpg.html`。
 
 ## 关于“无损”
 
@@ -46,6 +100,8 @@ JPEG 本身是有损格式，HEIC → JPG 不可能数学意义上的逐像素�
 - ICC / EXIF：自行解析 HEIF 的 ISOBMFF 结构（`colr` 与 `iinf/iloc`），再作为 APP2 / APP1 段写入 JPEG
 - 打包 ZIP：内置最小实现（仅存储，不压缩）
 
+---
+
 ## 许可
 
-仓库未附带许可证，由所有者自行决定。内联的第三方库各自遵循其许可证（libheif：LGPL-3.0；jpeg-js：BSD / Apache-2.0）。
+仓库未附带许可证，由所有者自行决定。内联的第三方库各自遵循其许可证（libheif：LGPL-3.0；jpeg-js：BSD / Apache-2.0；pako：MIT；UPNG.js：MIT）。
