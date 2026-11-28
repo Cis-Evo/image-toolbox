@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f5f2">
+<title>图片工具箱</title>
+<style>
+:root{--bg:#f6f5f2;--card:#fff;--ink:#1f1d1a;--sub:#6b665e;--line:#e3e0d9;--acc:#b5532a;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#000;--card:#0b0b0b;--ink:#ececec;--sub:#9b9b9b;--line:#242424;--acc:#e8895a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 -apple-system,"PingFang SC","Noto Sans SC","Microsoft YaHei",system-ui,sans-serif}
+main{max-width:720px;margin:0 auto;padding:36px 18px 72px}
+h1{font-size:22px;margin:0 0 4px;font-weight:600}
+.sub{color:var(--sub);font-size:14px;margin:0 0 24px}
+a.tool{display:block;padding:16px 18px;margin-bottom:10px;border:1px solid var(--line);border-radius:14px;background:var(--card);color:inherit;text-decoration:none}
+a.tool:hover{border-color:var(--acc)}
+a.tool:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+.t{font-weight:600;font-size:17px;color:var(--acc)}
+.d{color:var(--sub);font-size:14px;margin-top:2px}
+</style>
+</head>
+<body>
+<main>
+<h1>图片工具箱</h1>
+<p class="sub">全部在浏览器本地运行，图片不会上传到任何地方。</p>
+<a class="tool" href="imgcompress.html"><div class="t">图片压缩</div><div class="d">批量无损压缩，或强效压缩到每张 500 KB 以内。支持 JPG · PNG · WebP · AVIF · BMP。</div></a>
+<a class="tool" href="heic2jpg.html"><div class="t">HEIC → JPG</div><div class="d">批量转换，质量 100、4:4:4，保留 ICC 与 EXIF。</div></a>
+</main>
+</body>
+</html>
