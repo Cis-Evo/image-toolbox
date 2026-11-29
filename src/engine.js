@@ -210,9 +210,11 @@ function progressive(src, frame, first, toks, nt, segs) {
   return out.done();
 }
 
-function jpegOptimize(src) {
+/* target（可选）：强效模式的体积上限。无损转码最多省约 10%，文件远超上限时试了也到不了，直接放弃以省时间 */
+function jpegOptimize(src, target) {
   const n = src.length;
   if (n < 4 || src[0] !== 0xFF || src[1] !== 0xD8) return no('不是有效的 JPEG');
+  if (target && n > target * 1.25) return no('无损无法达到目标，已跳过');
   try { return jpegOptimizeInner(src, n); }
   catch (e) { return no('无法解析此 JPEG（' + (e && e.message || e) + '），保持原样'); }
 }
@@ -323,7 +325,13 @@ function jpegOptimizeInner(src, n) {
         }
         throw new Error('哈夫曼码非法');
       };
-      const realLeft = () => { const r = cnt - zeros; if (r < 0) throw new Error('熵数据不足'); if (r >= 8) throw new Error('熵数据有多余内容'); };
+      const realLeft = () => {
+        const r = cnt - zeros;
+        if (r < 0) throw new Error('熵数据不足');
+        if (r >= 8) {                              // 个别编码器（如 jpeg-js）会多补一个全 1 的填充字节：全是 1 就当填充，其余视为数据异常
+          if (r >= 16 || ((acc >>> zeros) & ((1 << r) - 1)) !== (1 << r) - 1) throw new Error('熵数据有多余内容');
+        }
+      };
       const block = (dcT, acT, dcI, acI) => {
         const s = sym(dcT);
         if (s > 15) throw new Error('DC 符号异常');
@@ -358,7 +366,7 @@ function jpegOptimizeInner(src, n) {
         }
       }
       realLeft();
-      if (q >= n || src[q] !== 0xFF) throw new Error('扫描数据后没有标记');
+      if (q + 1 >= n || src[q] !== 0xFF || src[q + 1] === 0x00) throw new Error('扫描数据后没有标记');
 
       /* ---- 重建哈夫曼表并写出 ---- */
       const used = []; for (const s of sc) { if (used.indexOf(s.dcI) < 0) used.push(s.dcI); if (used.indexOf(s.acI) < 0) used.push(s.acI); }
@@ -571,13 +579,14 @@ function assemble(items, img, idat) {
   return o;
 }
 
-function encodePng(items, img, hasTrnsKey) {
+function encodePng(items, img, hasTrnsKey, skipIfNoReduction) {
   const cands = [];
   if (img.depth === 8 && (img.ct === 2 || img.ct === 6) && !hasTrnsKey) {
     const pal = toPalette(img);
     if (pal) cands.push(pal);
     else if (img.ct === 6) { const rgb = dropAlpha(img); if (rgb) cands.push(rgb); }
   }
+  if (skipIfNoReduction && !cands.length) return null;     // 没有降色可能：只剩重压缩，收益有限
   cands.push(Object.assign({ converted: false }, img));
   const evalAll = img.w * img.h <= 2000000;
   let best = null, bestImg = null;
@@ -588,7 +597,7 @@ function encodePng(items, img, hasTrnsKey) {
   return { out: assemble(items, bestImg, best), img: bestImg };
 }
 
-function pngOptimize(u8) {
+function pngOptimize(u8, target) {
   try {
     const items = readChunks(u8);
     if (items.some(c => c.type === 'acTL')) return no('APNG 动图暂不处理，保持原样');
@@ -603,7 +612,8 @@ function pngOptimize(u8) {
     if (raw.length < h * (rb + 1)) return no('PNG 图像数据不完整，保持原样');
     const pix = unfilter(raw, h, rb, bpp);
     const hasKey = ct === 2 && items.some(c => c.type === 'tRNS');
-    const r = encodePng(items, { w, h, depth, ct, pix, rb, bpp, plte: null, trns: null }, hasKey);
+    const r = encodePng(items, { w, h, depth, ct, pix, rb, bpp, plte: null, trns: null }, hasKey, !!(target && u8.length > target * 1.5));
+    if (!r) return no('无损无法达到目标，已跳过');
     if (r.out.length >= u8.length) return no('已是最优');
     const i = r.img;
     return { data: r.out, note: i.ct === 3 && ct !== 3 ? '转为 ' + (i.plte.length / 3) + ' 色调色板' : (i.ct === 2 && ct === 6 ? '去除全不透明的 Alpha 通道' : '') };
