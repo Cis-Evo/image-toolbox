@@ -32,12 +32,13 @@ fs.mkdirSync(path.join(__dirname, 'dist'), { recursive: true });
 fs.writeFileSync(path.join(__dirname, 'dist/heic2jpg.html'), out);
 console.log('built dist/heic2jpg.html', (out.length / 1048576).toFixed(2) + ' MB');
 
-// 把 src/compress.template.html + 编解码内核（pako + UPNG + src/engine.js）内联成单文件 dist/imgcompress.html
+// 把 src/compress.template.html + 内核与流水线（pako + UPNG + src/engine.js + src/pipeline.js）内联成单文件 dist/imgcompress.html
 // 内核放在 <script type="text/plain"> 里，页面运行时再交给 Web Worker 执行
 const engine = [
   read('node_modules/pako/dist/pako.min.js'),
   read('node_modules/upng-js/UPNG.js'),
   read('src/engine.js'),
+  read('src/pipeline.js'),
 ].join('\n;\n');
 if (/<\/script|<!--/i.test(engine)) throw new Error('内核脚本含有 </script 或 <!--，无法安全内联');
 
