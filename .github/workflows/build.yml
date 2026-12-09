@@ -23,6 +23,12 @@ jobs:
         with:
           node-version: 20
       - run: npm install
+      - name: 生成测试样本（Pillow / jpegtran）
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-pil libjpeg-turbo-progs
+          python3 test/make-fixtures.py
+      - run: npm test
       - run: npm run build
       - run: cp src/index.html dist/index.html
       - uses: actions/upload-artifact@v4
