@@ -4,7 +4,8 @@
   "description": "Local, offline, single-file image tools: lossless / strong (<500 KB) image compressor and HEIC to JPG converter",
   "private": true,
   "scripts": {
-    "build": "node build.js"
+    "build": "node build.js",
+    "test": "node --test"
   },
   "devDependencies": {
     "jpeg-js": "0.4.4",
